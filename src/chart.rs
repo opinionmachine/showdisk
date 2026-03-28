@@ -24,6 +24,7 @@ pub fn render_chart(
     mut slices: Vec<Slice>,
     other_used: u64,
     size: u32,
+    include_free: bool,
 ) -> anyhow::Result<String> {
     let w = size.max(120);
     let h = size.max(120);
@@ -47,11 +48,13 @@ pub fn render_chart(
             color: [120, 120, 128],
         });
     }
-    slices.push(Slice {
-        label: "Free".into(),
-        bytes: free,
-        color: [200, 200, 210],
-    });
+    if include_free {
+        slices.push(Slice {
+            label: "Free".into(),
+            bytes: free,
+            color: [200, 200, 210],
+        });
+    }
 
     let sum: u128 = slices.iter().map(|s| s.bytes as u128).sum();
     let total128 = total as u128;
