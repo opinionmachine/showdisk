@@ -1,11 +1,14 @@
 //! statvfs totals, `du` for root-level dirs, mount-point filtering.
 
 use anyhow::Context;
+use indicatif::{ProgressBar, ProgressStyle};
 use nix::sys::statvfs::statvfs;
 use std::collections::HashMap;
 use std::fs;
+use std::io::IsTerminal;
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 pub struct VolumeUsage {
     pub mount: PathBuf,
@@ -67,26 +70,87 @@ fn is_nested_mount(_root: &Path, root_dev: u64, child: &Path) -> anyhow::Result<
 }
 
 fn run_du(mount: &Path) -> anyhow::Result<HashMap<String, u64>> {
-    let mut cmd = std::process::Command::new("du");
-    #[cfg(target_os = "macos")]
-    {
-        cmd.args(["-d", "1", "-x", "-k"]);
+    let mount_owned = mount.to_path_buf();
+    let mount_display = mount_owned.to_string_lossy().to_string();
+
+    let pb = if std::io::stderr().is_terminal() {
+        let pb = ProgressBar::new_spinner();
+        pb.set_style(
+            ProgressStyle::with_template("{spinner:.cyan} {wide_msg}")
+                .unwrap()
+                .tick_strings(&["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"]),
+        );
+        pb.enable_steady_tick(Duration::from_millis(80));
+        pb.set_message(format!("Measuring {} with du…", mount_owned.display()));
+        pb
+    } else {
+        ProgressBar::hidden()
+    };
+
+    let handle = std::thread::spawn(move || {
+        let mut cmd = std::process::Command::new("du");
+        #[cfg(target_os = "macos")]
+        {
+            cmd.args(["-d", "1", "-x", "-k"]);
+        }
+        #[cfg(target_os = "linux")]
+        {
+            cmd.args(["--max-depth=1", "-x", "-k"]);
+        }
+        cmd.arg(&mount_owned);
+        cmd.output()
+            .with_context(|| format!("du {:?}", mount_owned))
+    });
+
+    while !handle.is_finished() {
+        std::thread::sleep(Duration::from_millis(50));
     }
-    #[cfg(target_os = "linux")]
-    {
-        cmd.args(["--max-depth=1", "-x", "-k"]);
+    pb.finish_and_clear();
+
+    let out = handle
+        .join()
+        .map_err(|_| anyhow::anyhow!("du thread panicked"))??;
+
+    let stderr_lossy = String::from_utf8_lossy(&out.stderr);
+    if !stderr_lossy.trim().is_empty() {
+        let n = stderr_lossy.lines().filter(|l| !l.trim().is_empty()).count();
+        eprintln!(
+            "showdisk: du could not read {} path(s) (often permission denied). \
+             Re-run with sudo for complete folder totals.",
+            n.max(1)
+        );
     }
-    cmd.arg(mount);
-    let out = cmd.output().with_context(|| format!("du {:?}", mount))?;
-    if !out.status.success() {
+
+    let stdout_empty = out.stdout.is_empty();
+    if !out.status.success() && stdout_empty {
         anyhow::bail!(
             "du failed for {:?}: {}",
             mount,
-            String::from_utf8_lossy(&out.stderr)
+            truncate_error_message(&stderr_lossy, 2048)
         );
     }
+
+    if !out.status.success() && !stdout_empty {
+        eprintln!(
+            "showdisk: du exited with status {} — using partial results.",
+            out.status.code().unwrap_or(-1)
+        );
+    }
+
     let text = String::from_utf8_lossy(&out.stdout);
-    Ok(parse_du_stdout(&mount.to_string_lossy(), &text))
+    Ok(parse_du_stdout(&mount_display, &text))
+}
+
+fn truncate_error_message(s: &str, max: usize) -> String {
+    let t = s.trim();
+    if t.len() <= max {
+        return t.to_string();
+    }
+    format!(
+        "{}… ({} more bytes in du stderr; sudo often fixes this)",
+        &t[..max],
+        t.len() - max
+    )
 }
 
 fn parse_du_stdout(mount_display: &str, stdout: &str) -> HashMap<String, u64> {

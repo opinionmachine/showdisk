@@ -9,6 +9,7 @@ description = "Per-volume disk usage pie charts as sixel graphics"
 anyhow = "1.0"
 clap = { version = "4", features = ["derive"] }
 icy_sixel = "0.5"
+indicatif = "0.17"
 nix = { version = "0.29", features = ["fs"] }
 tiny-skia = "0.11"
 
