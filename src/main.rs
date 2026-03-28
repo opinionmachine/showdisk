@@ -33,7 +33,7 @@ fn main() -> Result<()> {
         let usage = match sizes::measure_volume(&m) {
             Ok(u) => u,
             Err(e) => {
-                eprintln!("skip {}: {:#}", m.display(), e);
+                eprintln!("skip {}: {}", m.display(), e);
                 continue;
             }
         };

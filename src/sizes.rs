@@ -112,28 +112,35 @@ fn run_du(mount: &Path) -> anyhow::Result<HashMap<String, u64>> {
         .map_err(|_| anyhow::anyhow!("du thread panicked"))??;
 
     let stderr_lossy = String::from_utf8_lossy(&out.stderr);
+    let stderr_lines = stderr_lossy
+        .lines()
+        .filter(|l| !l.trim().is_empty())
+        .count();
+    let code = out.status.code().unwrap_or(-1);
+
     if !stderr_lossy.trim().is_empty() {
-        let n = stderr_lossy.lines().filter(|l| !l.trim().is_empty()).count();
         eprintln!(
-            "showdisk: du could not read {} path(s) (often permission denied). \
-             Re-run with sudo for complete folder totals.",
-            n.max(1)
+            "showdisk: du reported {} path error(s) on stderr (suppressed). \
+             On macOS, grant Full Disk Access to your terminal app for deeper scans; \
+             sudo alone still leaves many paths unreadable (SIP/TCC/sandbox).",
+            stderr_lines.max(1)
         );
     }
 
     let stdout_empty = out.stdout.is_empty();
     if !out.status.success() && stdout_empty {
         anyhow::bail!(
-            "du failed for {:?}: {}",
+            "du produced no usable output for {:?} (exit {}); {} stderr line(s) suppressed",
             mount,
-            truncate_error_message(&stderr_lossy, 2048)
+            code,
+            stderr_lines
         );
     }
 
     if !out.status.success() && !stdout_empty {
         eprintln!(
-            "showdisk: du exited with status {} — using partial results.",
-            out.status.code().unwrap_or(-1)
+            "showdisk: du exited with status {} — using partial stdout.",
+            code
         );
     }
 
@@ -141,17 +148,6 @@ fn run_du(mount: &Path) -> anyhow::Result<HashMap<String, u64>> {
     Ok(parse_du_stdout(&mount_display, &text))
 }
 
-fn truncate_error_message(s: &str, max: usize) -> String {
-    let t = s.trim();
-    if t.len() <= max {
-        return t.to_string();
-    }
-    format!(
-        "{}… ({} more bytes in du stderr; sudo often fixes this)",
-        &t[..max],
-        t.len() - max
-    )
-}
 
 fn parse_du_stdout(mount_display: &str, stdout: &str) -> HashMap<String, u64> {
     let mut map = HashMap::new();
