@@ -3,9 +3,13 @@
 use anyhow::Context;
 use icy_sixel::SixelImage;
 use std::f32::consts::PI;
+use std::io::{self, IsTerminal};
 use tiny_skia::{
     Color, FillRule, Paint, PathBuilder, Pixmap, Transform,
 };
+
+const ANSI_RESET: &str = "\x1b[0m";
+const ANSI_BYTES: &str = "\x1b[38;2;145;145;155m";
 
 pub struct Slice {
     pub label: String,
@@ -79,18 +83,71 @@ pub fn render_chart(
     }
 
     let sixel = pixmap_to_sixel(&pixmap)?;
+    let color_legend = io::stdout().is_terminal();
     let mut legend = String::new();
     legend.push_str(title);
     legend.push('\n');
     for s in slices.iter().filter(|s| s.bytes > 0) {
-        legend.push_str(&format!(
-            "  {:>8}  {}\n",
-            format_bytes(s.bytes),
-            s.label
-        ));
+        if color_legend {
+            let fg = readable_label_rgb(s.color);
+            legend.push_str(&format!(
+                "  {}{:>8}{}  {}{}{}\n",
+                ANSI_BYTES,
+                format_bytes(s.bytes),
+                ANSI_RESET,
+                ansi_truecolor_fg(fg),
+                s.label,
+                ANSI_RESET
+            ));
+        } else {
+            legend.push_str(&format!(
+                "  {:>8}  {}\n",
+                format_bytes(s.bytes),
+                s.label
+            ));
+        }
     }
     legend.push_str(&sixel);
     Ok(legend)
+}
+
+fn ansi_truecolor_fg([r, g, b]: [u8; 3]) -> String {
+    format!("\x1b[38;2;{r};{g};{b}m")
+}
+
+fn readable_label_rgb(c: [u8; 3]) -> [u8; 3] {
+    let l = relative_luminance_srgb(c);
+    if l < 0.22 {
+        mix_rgb(c, [235, 235, 242], 0.55)
+    } else if l > 0.88 {
+        mix_rgb(c, [40, 40, 48], 0.22)
+    } else {
+        c
+    }
+}
+
+fn mix_rgb(a: [u8; 3], b: [u8; 3], t: f32) -> [u8; 3] {
+    let t = t.clamp(0.0, 1.0);
+    [
+        ((1.0 - t) * a[0] as f32 + t * b[0] as f32).round() as u8,
+        ((1.0 - t) * a[1] as f32 + t * b[1] as f32).round() as u8,
+        ((1.0 - t) * a[2] as f32 + t * b[2] as f32).round() as u8,
+    ]
+}
+
+fn relative_luminance_srgb([r, g, b]: [u8; 3]) -> f32 {
+    fn channel(u: u8) -> f32 {
+        let c = u as f32 / 255.0;
+        if c <= 0.03928 {
+            c / 12.92
+        } else {
+            ((c + 0.055) / 1.055).powf(2.4)
+        }
+    }
+    let r = channel(r);
+    let g = channel(g);
+    let b = channel(b);
+    0.2126 * r + 0.7152 * g + 0.0722 * b
 }
 
 fn wedge_path(cx: f32, cy: f32, r: f32, start: f32, end: f32) -> tiny_skia::Path {
@@ -174,4 +231,16 @@ fn hsl_to_rgb(h: f32, s: f32, l: f32) -> [u8; 3] {
         ((gp + m) * 255.0) as u8,
         ((bp + m) * 255.0) as u8,
     ]
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn readable_label_lightens_very_dark() {
+        let dark = [20u8, 22, 30];
+        let adj = readable_label_rgb(dark);
+        assert!(relative_luminance_srgb(adj) > relative_luminance_srgb(dark));
+    }
 }
